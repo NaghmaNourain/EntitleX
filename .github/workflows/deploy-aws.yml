@@ -1,16 +1,21 @@
 name: Deploy AWS (manual)
 
-# Optional gated deploy. Requires repository Environment "aws-lab" (or similar)
-# with required reviewers and OIDC role secrets. Does NOT run on push.
+# Gated deploy. Requires a GitHub Environment (e.g. "aws-lab", "production") with
+# required reviewers, the OIDC deploy role secret, and Terraform state variables.
+# Does NOT run on push.
+#
+# Environment secrets:   AWS_DEPLOY_ROLE_ARN
+# Environment variables: AWS_REGION, TF_STATE_BUCKET, TF_STATE_LOCK_TABLE
+# Non-secret Terraform inputs per environment: infra/terraform/environments/<environment>.tfvars
 on:
   workflow_dispatch:
     inputs:
       environment:
-        description: GitHub Environment name (protection rules / secrets)
+        description: GitHub Environment name (protection rules / secrets / tfvars file)
         required: true
         default: aws-lab
       apply:
-        description: Run terraform apply (false = plan only)
+        description: Run migrations + terraform apply (false = plan only)
         required: true
         type: boolean
         default: false
@@ -30,13 +35,21 @@ on:
         type: boolean
         default: false
       image_tag:
-        description: Image tag to push / reference
-        required: true
-        default: latest
+        description: Image tag to push / deploy (empty = this commit's SHA)
+        required: false
+        default: ""
 
 permissions:
   id-token: write
   contents: read
+
+concurrency:
+  group: deploy-aws-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+  ECR_PREFIX: entitlex
 
 jobs:
   push-images:
@@ -44,14 +57,6 @@ jobs:
     if: ${{ inputs.push_images }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
-    outputs:
-      api: ${{ steps.urls.outputs.api }}
-      outbox: ${{ steps.urls.outputs.outbox }}
-      fulfillment: ${{ steps.urls.outputs.fulfillment }}
-      reconciliation: ${{ steps.urls.outputs.reconciliation }}
-      notification: ${{ steps.urls.outputs.notification }}
-      cloudshield: ${{ steps.urls.outputs.cloudshield }}
-      networkguard: ${{ steps.urls.outputs.networkguard }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -69,81 +74,44 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Resolve repository URLs
-        id: urls
-        env:
-          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          PREFIX: entitlex
-          TAG: ${{ inputs.image_tag }}
-        run: |
-          echo "api=${REGISTRY}/${PREFIX}/api:${TAG}" >> "$GITHUB_OUTPUT"
-          echo "outbox=${REGISTRY}/${PREFIX}/outbox:${TAG}" >> "$GITHUB_OUTPUT"
-          echo "fulfillment=${REGISTRY}/${PREFIX}/fulfillment:${TAG}" >> "$GITHUB_OUTPUT"
-          echo "reconciliation=${REGISTRY}/${PREFIX}/reconciliation:${TAG}" >> "$GITHUB_OUTPUT"
-          echo "notification=${REGISTRY}/${PREFIX}/notification:${TAG}" >> "$GITHUB_OUTPUT"
-          echo "cloudshield=${REGISTRY}/${PREFIX}/cloudshield:${TAG}" >> "$GITHUB_OUTPUT"
-          echo "networkguard=${REGISTRY}/${PREFIX}/networkguard:${TAG}" >> "$GITHUB_OUTPUT"
-
       - name: Ensure ECR repositories exist
-        env:
-          PREFIX: entitlex
         run: |
-          for name in api outbox fulfillment reconciliation notification cloudshield networkguard frontend lambda; do
-            aws ecr describe-repositories --repository-names "${PREFIX}/${name}" >/dev/null 2>&1 \
-              || aws ecr create-repository --repository-name "${PREFIX}/${name}" --image-scanning-configuration scanOnPush=true
+          for name in api outbox fulfillment results reconciliation notification migrator cloudshield networkguard frontend lambda; do
+            aws ecr describe-repositories --repository-names "${ECR_PREFIX}/${name}" >/dev/null 2>&1 \
+              || aws ecr create-repository --repository-name "${ECR_PREFIX}/${name}" --image-scanning-configuration scanOnPush=true
           done
 
-      - name: Build and push API
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: infra/docker/images/Dockerfile.api
-          push: true
-          tags: ${{ steps.urls.outputs.api }}
-
-      - name: Build and push OutboxPublisher
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: infra/docker/images/Dockerfile.worker
-          push: true
-          tags: ${{ steps.urls.outputs.outbox }}
-          build-args: |
-            PROJECT_PATH=src/workers/EntitleX.OutboxPublisher/EntitleX.OutboxPublisher.csproj
-            DLL_NAME=EntitleX.OutboxPublisher.dll
-
-      - name: Build and push FulfillmentWorker
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: infra/docker/images/Dockerfile.worker
-          push: true
-          tags: ${{ steps.urls.outputs.fulfillment }}
-          build-args: |
-            PROJECT_PATH=src/workers/EntitleX.FulfillmentWorker/EntitleX.FulfillmentWorker.csproj
-            DLL_NAME=EntitleX.FulfillmentWorker.dll
-
-      - name: Build and push CloudShield
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: infra/docker/images/Dockerfile.simulator
-          push: true
-          tags: ${{ steps.urls.outputs.cloudshield }}
-          build-args: |
-            PROJECT_PATH=src/simulators/CloudShield/CloudShield.Api/CloudShield.Api.csproj
-            DLL_NAME=CloudShield.Api.dll
-
-      - name: Build and push NetworkGuard
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: infra/docker/images/Dockerfile.simulator
-          push: true
-          tags: ${{ steps.urls.outputs.networkguard }}
-          build-args: |
-            PROJECT_PATH=src/simulators/NetworkGuard/NetworkGuard.Api/NetworkGuard.Api.csproj
-            DLL_NAME=NetworkGuard.Api.dll
+      - name: Build and push images
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          # repo|dockerfile|project path|dll name
+          images=(
+            "api|Dockerfile.api||"
+            "outbox|Dockerfile.worker|src/workers/EntitleX.OutboxPublisher/EntitleX.OutboxPublisher.csproj|EntitleX.OutboxPublisher.dll"
+            "fulfillment|Dockerfile.worker|src/workers/EntitleX.FulfillmentWorker/EntitleX.FulfillmentWorker.csproj|EntitleX.FulfillmentWorker.dll"
+            "results|Dockerfile.worker|src/workers/EntitleX.ResultsWorker/EntitleX.ResultsWorker.csproj|EntitleX.ResultsWorker.dll"
+            "reconciliation|Dockerfile.worker|src/workers/EntitleX.ReconciliationWorker/EntitleX.ReconciliationWorker.csproj|EntitleX.ReconciliationWorker.dll"
+            "notification|Dockerfile.worker|src/workers/EntitleX.NotificationService/EntitleX.NotificationService.csproj|EntitleX.NotificationService.dll"
+            "migrator|Dockerfile.migrator||"
+            "cloudshield|Dockerfile.simulator|src/simulators/CloudShield/CloudShield.Api/CloudShield.Api.csproj|CloudShield.Api.dll"
+            "networkguard|Dockerfile.simulator|src/simulators/NetworkGuard/NetworkGuard.Api/NetworkGuard.Api.csproj|NetworkGuard.Api.dll"
+          )
+          for entry in "${images[@]}"; do
+            IFS='|' read -r repo dockerfile project dll <<< "${entry}"
+            args=()
+            [[ -n "${project}" ]] && args+=(--build-arg "PROJECT_PATH=${project}" --build-arg "DLL_NAME=${dll}")
+            echo "::group::${repo}"
+            docker buildx build \
+              --platform linux/amd64 \
+              --file "infra/docker/images/${dockerfile}" \
+              --tag "${REGISTRY}/${ECR_PREFIX}/${repo}:${IMAGE_TAG}" \
+              "${args[@]}" \
+              --push \
+              .
+            echo "::endgroup::"
+          done
 
   terraform:
     name: Terraform plan/apply
@@ -154,6 +122,12 @@ jobs:
     defaults:
       run:
         working-directory: infra/terraform
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_VAR_environment: ${{ inputs.environment }}
+      TF_VAR_enable_ecs_services: ${{ inputs.enable_ecs_services }}
+      TF_VAR_enable_alb: ${{ inputs.enable_alb }}
+      TF_VAR_aws_region: ${{ vars.AWS_REGION || 'us-east-1' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -164,50 +138,77 @@ jobs:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
 
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: 1.5.7
+          terraform_wrapper: false
 
-      - name: Terraform init
-        run: terraform init
+      - name: Resolve image URIs and var file
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          for repo in api outbox fulfillment results reconciliation notification migrator cloudshield networkguard; do
+            echo "TF_VAR_container_image_${repo}=${REGISTRY}/${ECR_PREFIX}/${repo}:${IMAGE_TAG}" >> "$GITHUB_ENV"
+          done
+          var_file="environments/${{ inputs.environment }}.tfvars"
+          # Not TF_CLI_ARGS_apply: applying a saved plan rejects -var-file.
+          if [[ -f "${var_file}" ]]; then
+            echo "VAR_FILE_ARG=-var-file=${var_file}" >> "$GITHUB_ENV"
+          else
+            echo "::warning::${var_file} not found — using variable defaults."
+          fi
+
+      - name: Terraform init (remote state)
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_STATE_LOCK_TABLE: ${{ vars.TF_STATE_LOCK_TABLE }}
+        run: |
+          set -euo pipefail
+          : "${TF_STATE_BUCKET:?Set the TF_STATE_BUCKET environment variable on the GitHub Environment}"
+          : "${TF_STATE_LOCK_TABLE:?Set the TF_STATE_LOCK_TABLE environment variable on the GitHub Environment}"
+          terraform init -input=false \
+            -backend-config="bucket=${TF_STATE_BUCKET}" \
+            -backend-config="key=entitlex/${{ inputs.environment }}/terraform.tfstate" \
+            -backend-config="region=${TF_VAR_aws_region}" \
+            -backend-config="dynamodb_table=${TF_STATE_LOCK_TABLE}" \
+            -backend-config="encrypt=true"
+
+      # Schema first: create/update only the migrate task definition (and what it depends on),
+      # run it inside the VPC, and stop the deploy if it fails — before services get new images.
+      - name: Prepare migrate task definition
+        if: ${{ inputs.apply && inputs.enable_ecs_services }}
+        run: |
+          terraform apply -input=false -auto-approve ${VAR_FILE_ARG:-} \
+            -target=module.ecs.aws_ecs_cluster.this \
+            -target=module.ecs.aws_ecs_task_definition.migrate \
+            -target=aws_security_group.app
+
+      - name: Run database migrations
+        if: ${{ inputs.apply && inputs.enable_ecs_services }}
+        run: |
+          set -euo pipefail
+          export CLUSTER="$(terraform output -raw ecs_cluster_name)"
+          export TASK_FAMILY="$(terraform output -raw migrate_task_family)"
+          export SUBNETS="$(terraform output -json private_subnet_ids | jq -r 'join(",")')"
+          export SECURITY_GROUP="$(terraform output -raw app_security_group_id)"
+          if [[ -z "${TASK_FAMILY}" ]]; then
+            echo "::error::migrate task definition was not created (container_image_migrator empty?)." >&2
+            exit 1
+          fi
+          ../../scripts/aws-run-migrations.sh
 
       - name: Terraform plan
-        env:
-          TF_VAR_container_image_api: ${{ needs.push-images.outputs.api }}
-          TF_VAR_container_image_outbox: ${{ needs.push-images.outputs.outbox }}
-          TF_VAR_container_image_fulfillment: ${{ needs.push-images.outputs.fulfillment }}
-          TF_VAR_container_image_reconciliation: ${{ needs.push-images.outputs.reconciliation }}
-          TF_VAR_container_image_notification: ${{ needs.push-images.outputs.notification }}
-          TF_VAR_container_image_cloudshield: ${{ needs.push-images.outputs.cloudshield }}
-          TF_VAR_container_image_networkguard: ${{ needs.push-images.outputs.networkguard }}
-        run: |
-          EXTRA_IMAGE_ARGS=()
-          if [ -n "${TF_VAR_container_image_api}" ]; then
-            EXTRA_IMAGE_ARGS+=(
-              -var="container_image_api=${TF_VAR_container_image_api}"
-              -var="container_image_outbox=${TF_VAR_container_image_outbox}"
-              -var="container_image_fulfillment=${TF_VAR_container_image_fulfillment}"
-              -var="container_image_cloudshield=${TF_VAR_container_image_cloudshield}"
-              -var="container_image_networkguard=${TF_VAR_container_image_networkguard}"
-            )
-            if [ -n "${TF_VAR_container_image_reconciliation}" ]; then
-              EXTRA_IMAGE_ARGS+=(-var="container_image_reconciliation=${TF_VAR_container_image_reconciliation}")
-            fi
-            if [ -n "${TF_VAR_container_image_notification}" ]; then
-              EXTRA_IMAGE_ARGS+=(-var="container_image_notification=${TF_VAR_container_image_notification}")
-            fi
-          fi
-          terraform plan \
-            -var="environment=${{ inputs.environment }}" \
-            -var="enable_ecs_services=${{ inputs.enable_ecs_services }}" \
-            -var="enable_alb=${{ inputs.enable_alb }}" \
-            "${EXTRA_IMAGE_ARGS[@]}" \
-            -out=tfplan
+        run: terraform plan -input=false ${VAR_FILE_ARG:-} -out=tfplan
 
       - name: Terraform apply
         if: ${{ inputs.apply }}
-        run: terraform apply -auto-approve tfplan
+        run: terraform apply -input=false -auto-approve tfplan
 
   note:
     name: Deploy notes
@@ -215,7 +216,8 @@ jobs:
     steps:
       - name: Reminder
         run: |
-          echo "Populate Secrets Manager JWT + connection strings outside Terraform."
-          echo "Use push_images=true after enable_ecr (default) creates repositories."
+          echo "First deploy: run with enable_ecs_services=false to create VPC/RDS/secrets,"
+          echo "populate Secrets Manager (connection-strings, kafka, providers, metrics), then"
+          echo "re-run with push_images=true, enable_ecs_services=true, apply=true."
           echo "Keep enable_alb=false and enable_ecs_services=false unless intentionally spending."
           echo "See infra/terraform/COST.md and docs/deployment.md."

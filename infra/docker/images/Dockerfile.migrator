@@ -1,0 +1,30 @@
+# syntax=docker/dockerfile:1.7
+# One-shot EF Core migration runner for entitlex_platform.
+# Produces a self-contained `efbundle` and runs it against
+# $ConnectionStrings__EntitleXPlatform (injected from Secrets Manager by ECS).
+# Run as an ECS task inside the VPC before rolling out new API/worker images
+# (see scripts/aws-run-migrations.sh and .github/workflows/deploy-aws.yml).
+# Build natively on the builder; the bundle itself targets linux-x64 explicitly.
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG EF_TOOL_VERSION=10.0.15
+WORKDIR /src
+ENV PATH="${PATH}:/root/.dotnet/tools"
+RUN dotnet tool install --global dotnet-ef --version "${EF_TOOL_VERSION}"
+COPY Directory.Build.props global.json EntitleX.sln ./
+COPY src/ ./src/
+RUN dotnet restore src/EntitleX.Infrastructure/EntitleX.Infrastructure.csproj --runtime linux-x64 \
+ && dotnet ef migrations bundle \
+      --project src/EntitleX.Infrastructure/EntitleX.Infrastructure.csproj \
+      --startup-project src/EntitleX.Infrastructure/EntitleX.Infrastructure.csproj \
+      --configuration Release \
+      --target-runtime linux-x64 \
+      --self-contained \
+      --output /out/efbundle
+
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0 AS final
+WORKDIR /app
+COPY --from=build /out/efbundle ./efbundle
+USER $APP_UID
+# Not a long-running service; the task exits with the bundle's exit code.
+HEALTHCHECK NONE
+ENTRYPOINT ["sh", "-c", "exec /app/efbundle --connection \"$ConnectionStrings__EntitleXPlatform\""]

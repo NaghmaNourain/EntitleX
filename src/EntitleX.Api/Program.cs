@@ -84,6 +84,7 @@ try
         });
     });
 
+    builder.Services.AddEntitleXForwardedHeaders(builder.Configuration);
     builder.Services.AddProblemDetails();
     builder.Services.AddEntitleXRateLimiting(builder.Configuration);
 
@@ -102,6 +103,8 @@ try
 
     var app = builder.Build();
 
+    // Must run first so scheme/client IP are correct for HTTPS redirection, HSTS, logging and rate limiting.
+    app.UseForwardedHeaders();
     app.UseMiddleware<CorrelationIdMiddleware>();
     app.UseSerilogRequestLogging();
     app.UseEntitleXExceptionHandler();

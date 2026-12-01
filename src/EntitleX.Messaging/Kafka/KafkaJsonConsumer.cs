@@ -44,7 +44,7 @@ public sealed class KafkaJsonConsumer : IDisposable
             AutoOffsetReset = AutoOffsetReset.Earliest,
             EnableAutoCommit = false,
             EnablePartitionEof = false
-        }).Build();
+        }.ApplySecurity(kafka)).Build();
 
         _consumer.Subscribe(topics);
     }

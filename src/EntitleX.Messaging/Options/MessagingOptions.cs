@@ -42,6 +42,24 @@ public sealed class KafkaOptions
 
     public string ClientId { get; set; } = "entitlex";
 
+    /// <summary>
+    /// Kafka <c>security.protocol</c>: <c>Plaintext</c> (local Compose), <c>Ssl</c>, <c>SaslPlaintext</c>
+    /// or <c>SaslSsl</c> (Amazon MSK with SCRAM). Case-insensitive.
+    /// </summary>
+    public string SecurityProtocol { get; set; } = "Plaintext";
+
+    /// <summary>SASL mechanism when <see cref="SecurityProtocol"/> is SASL: <c>ScramSha512</c> (MSK), <c>ScramSha256</c> or <c>Plain</c>.</summary>
+    public string? SaslMechanism { get; set; }
+
+    /// <summary>SASL username. Supply via Secrets Manager / env (<c>Messaging__Kafka__SaslUsername</c>), never appsettings.</summary>
+    public string? SaslUsername { get; set; }
+
+    /// <summary>SASL password. Supply via Secrets Manager / env (<c>Messaging__Kafka__SaslPassword</c>), never appsettings.</summary>
+    public string? SaslPassword { get; set; }
+
+    /// <summary>Optional CA bundle path for TLS. Leave empty to use the system trust store (sufficient for MSK).</summary>
+    public string? SslCaLocation { get; set; }
+
     public string CloudShieldCommandsTopic { get; set; } = "cloudshield.license-extension.commands";
 
     public string NetworkGuardCommandsTopic { get; set; } = "networkguard.license-extension.commands";

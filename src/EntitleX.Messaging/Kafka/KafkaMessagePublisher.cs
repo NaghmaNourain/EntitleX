@@ -28,7 +28,7 @@ public sealed class KafkaMessagePublisher : IKafkaMessagePublisher, IDisposable
             Acks = Acks.All,
             EnableIdempotence = true,
             MessageSendMaxRetries = 5
-        }).Build();
+        }.ApplySecurity(kafka)).Build();
     }
 
     public async Task PublishAsync(

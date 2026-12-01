@@ -67,7 +67,7 @@ CI builds a subset of images without pushing (see below).
 Production / staging path:
 
 1. Keep `Database:MigrateOnStartup=false` on API tasks.
-2. Run migrations from CI/CD or a one-shot migrate job before/alongside deploy:
+2. Run migrations before rollout — on AWS the deploy workflow does this with the migrate ECS task (below). Manually:
 
 ```bash
 dotnet ef database update \
@@ -117,12 +117,49 @@ Integration tests use `DockerFact` — skip cleanly when Docker is unavailable.
 
 | Input | Default | Purpose |
 |-------|---------|---------|
-| `push_images` | `false` | Build/push API, workers, simulators to ECR |
-| `enable_ecs_services` | `false` | Create/update ECS services |
+| `push_images` | `false` | Build/push API, all workers (outbox, fulfillment, results, reconciliation, notification), migrator, simulators to ECR |
+| `image_tag` | commit SHA | Tag to push and deploy (re-deploy an existing tag without rebuilding) |
+| `enable_ecs_services` | `false` | Create/update ECS services (+ run migrations on apply) |
 | `enable_alb` | `false` | Public ALB (cost) + attach API target group when ECS is on |
-| `apply` | `false` | Run `terraform apply` |
+| `apply` | `false` | Run migrations, then `terraform apply` |
 
-Populate Secrets Manager before enabling ECS. ECR repositories are created when `enable_ecr=true` (default).
+GitHub Environment configuration:
+
+| Kind | Name | Purpose |
+|------|------|---------|
+| Secret | `AWS_DEPLOY_ROLE_ARN` | OIDC deploy role |
+| Variable | `AWS_REGION` | Region (default `us-east-1`) |
+| Variable | `TF_STATE_BUCKET`, `TF_STATE_LOCK_TABLE` | S3 remote state + DynamoDB lock (state key `entitlex/<environment>/terraform.tfstate`) |
+| File | `infra/terraform/environments/<environment>.tfvars` | Non-secret inputs (OIDC authority, domain, SES sender, Kafka protocol, sizing) |
+
+Apply order when `apply=true` and `enable_ecs_services=true`:
+
+1. Targeted apply of the migrate task definition (`Dockerfile.migrator` → self-contained EF bundle).
+2. `scripts/aws-run-migrations.sh` runs it on Fargate in the private subnets; a non-zero exit stops the deploy.
+3. Full `terraform plan` + `apply` rolls services to the new image tag.
+
+Schema changes must stay backward compatible with the previous app version (expand → deploy → contract), because old tasks keep serving until the rollout finishes.
+
+**First deploy:** run once with `enable_ecs_services=false` to create VPC/RDS/secrets, populate the secrets below, then run with `push_images=true`, `enable_ecs_services=true`, `apply=true`.
+
+### Secrets Manager layout (ECS)
+
+| Secret | JSON keys | Consumers |
+|--------|-----------|-----------|
+| `entitlex/connection-strings` | `EntitleXPlatform`, `CloudShield`, `NetworkGuard` | API, workers, migrate task; simulators |
+| `entitlex/kafka` | `BootstrapServers` (+ `SaslUsername`, `SaslPassword` when `kafka_security_protocol` is SASL) | All services |
+| `entitlex/providers` | `CloudShieldApiKey`, `NetworkGuardApiKey` | API + reconciliation (`Providers:*:ApiKey`), simulators (`SimulatorAuth:ApiKey`) |
+| `entitlex/metrics` | `Username`, `Password` | API `/metrics` Basic auth |
+
+ECS refuses to start a task when a referenced JSON key is missing, so populate every key before enabling services. Services reach simulators via Cloud Map (`http://cloudshield.entitlex.internal:8080/`); set `deploy_simulators=false` plus `cloudshield_base_url` / `networkguard_base_url` for real vendors.
+
+### Kafka transport security
+
+`Messaging:Kafka:SecurityProtocol` (`Plaintext` | `Ssl` | `SaslPlaintext` | `SaslSsl`) and `SaslMechanism` (`ScramSha512` for MSK) apply to every producer/consumer. Local Compose stays `Plaintext`; Terraform defaults to `SaslSsl` + `ScramSha512`.
+
+### Reverse proxy / ALB
+
+The API honours `X-Forwarded-For` / `X-Forwarded-Proto` from proxies in `ForwardedHeaders:KnownNetworks` (ECS sets the VPC CIDR), so HTTPS redirection and HSTS work behind TLS-terminating ALBs.
 
 ## EventBridge schedules (stub + Terraform)
 

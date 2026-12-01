@@ -69,3 +69,13 @@ output "cost_notes" {
   value       = "See infra/terraform/COST.md for optional AWS spend guidance. Default lab footprint targets low single-digit USD/day when idle resources are destroyed."
   description = "Pointer to cost documentation."
 }
+
+output "migrate_task_family" {
+  value       = module.ecs.migrate_task_family
+  description = "Task definition family for one-shot EF Core migrations."
+}
+
+output "app_security_group_id" {
+  value       = aws_security_group.app.id
+  description = "Security group for ECS tasks (migrate task runs with it)."
+}

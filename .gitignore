@@ -74,5 +74,8 @@ $RECYCLE.BIN/
 *.tfstate.*
 *.tfvars
 !terraform.tfvars.example
+# Per-environment NON-SECRET inputs used by deploy-aws.yml (secrets live in Secrets Manager)
+!infra/terraform/environments/*.tfvars
+infra/terraform/backend.hcl
 crash.log
 override.tf

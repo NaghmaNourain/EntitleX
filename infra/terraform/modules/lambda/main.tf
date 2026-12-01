@@ -3,7 +3,7 @@ resource "aws_lambda_function" "approval_reminder" {
 
   function_name = "${var.name_prefix}-approval-reminder"
   role          = var.lambda_role_arn
-  runtime       = "dotnet8"
+  runtime       = "dotnet10"
   handler       = "EntitleX.ApprovalReminder::EntitleX.ApprovalReminder.Function::FunctionHandler"
   filename      = var.approval_reminder_package_path
   timeout       = 60
@@ -29,7 +29,7 @@ resource "aws_lambda_function" "expiration_notification" {
 
   function_name = "${var.name_prefix}-expiration-notification"
   role          = var.lambda_role_arn
-  runtime       = "dotnet8"
+  runtime       = "dotnet10"
   handler       = "EntitleX.ExpirationNotification::EntitleX.ExpirationNotification.Function::FunctionHandler"
   filename      = var.expiration_notification_package_path
   timeout       = 120

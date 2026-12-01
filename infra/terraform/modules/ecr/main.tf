@@ -4,6 +4,8 @@ locals {
     "outbox",
     "fulfillment",
     "reconciliation",
+    "results",
+    "migrator",
     "notification",
     "cloudshield",
     "networkguard",

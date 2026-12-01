@@ -108,6 +108,18 @@ variable "container_image_notification" {
   default = ""
 }
 
+variable "container_image_results" {
+  description = "ECR/image URI for EntitleX.ResultsWorker (consumes provider results from Kafka)."
+  type        = string
+  default     = ""
+}
+
+variable "container_image_migrator" {
+  description = "ECR/image URI for the EF Core migration bundle (infra/docker/images/Dockerfile.migrator)."
+  type        = string
+  default     = ""
+}
+
 variable "container_image_cloudshield" {
   type    = string
   default = ""
@@ -182,4 +194,67 @@ variable "enable_lambda_schedules" {
   description = "Create Lambda functions + EventBridge schedules when package paths are provided."
   type        = bool
   default     = false
+}
+
+# ---------------------------------------------------------------------------
+# Application runtime configuration (non-secret). Secret values live in
+# Secrets Manager — see modules/secrets and docs/deployment.md.
+# ---------------------------------------------------------------------------
+
+variable "oidc_authority" {
+  description = "OIDC issuer URL for the API (Cognito / Entra / Auth0). Required when enable_ecs_services=true; Production refuses to boot without it."
+  type        = string
+  default     = ""
+}
+
+variable "oidc_audience" {
+  description = "Expected access-token audience for the API."
+  type        = string
+  default     = "entitlex-api"
+}
+
+variable "kafka_security_protocol" {
+  description = "Messaging:Kafka:SecurityProtocol — Plaintext, Ssl, SaslPlaintext or SaslSsl (Amazon MSK SCRAM = SaslSsl)."
+  type        = string
+  default     = "SaslSsl"
+
+  validation {
+    condition     = contains(["plaintext", "ssl", "saslplaintext", "saslssl"], lower(replace(var.kafka_security_protocol, "_", "")))
+    error_message = "kafka_security_protocol must be Plaintext, Ssl, SaslPlaintext or SaslSsl."
+  }
+}
+
+variable "kafka_sasl_mechanism" {
+  description = "Messaging:Kafka:SaslMechanism when kafka_security_protocol is SASL (MSK SCRAM = ScramSha512)."
+  type        = string
+  default     = "ScramSha512"
+}
+
+variable "otlp_endpoint" {
+  description = "OTLP gRPC endpoint (e.g. ADOT collector sidecar/service). Empty disables trace export."
+  type        = string
+  default     = ""
+}
+
+variable "deploy_simulators" {
+  description = "Run the CloudShield / NetworkGuard simulators as ECS services. Set false when integrating real vendor endpoints."
+  type        = bool
+  default     = true
+}
+
+variable "cloudshield_base_url" {
+  description = "CloudShield provider base URL. Empty = in-VPC simulator via service discovery."
+  type        = string
+  default     = ""
+}
+
+variable "networkguard_base_url" {
+  description = "NetworkGuard provider base URL. Empty = in-VPC simulator via service discovery."
+  type        = string
+  default     = ""
+}
+
+variable "ecs_log_retention_days" {
+  type    = number
+  default = 30
 }

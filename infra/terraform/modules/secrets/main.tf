@@ -10,13 +10,25 @@ resource "aws_secretsmanager_secret" "jwt_signing_key" {
 
 resource "aws_secretsmanager_secret" "connection_strings" {
   name                    = "${var.name_prefix}/connection-strings"
-  description             = "JSON map of ConnectionStrings__* values. Set outside Terraform after RDS is ready."
+  description             = "JSON: {\"EntitleXPlatform\":\"...\",\"CloudShield\":\"...\",\"NetworkGuard\":\"...\"}. Set outside Terraform after RDS is ready."
   recovery_window_in_days = 0
 }
 
 resource "aws_secretsmanager_secret" "kafka" {
   name                    = "${var.name_prefix}/kafka"
-  description             = "Messaging__Kafka__BootstrapServers and auth material if any."
+  description             = "JSON: {\"BootstrapServers\":\"...\"} plus \"SaslUsername\"/\"SaslPassword\" when kafka_security_protocol is SASL."
+  recovery_window_in_days = 0
+}
+
+resource "aws_secretsmanager_secret" "providers" {
+  name                    = "${var.name_prefix}/providers"
+  description             = "JSON: {\"CloudShieldApiKey\":\"...\",\"NetworkGuardApiKey\":\"...\"}. Shared by the control plane and simulators."
+  recovery_window_in_days = 0
+}
+
+resource "aws_secretsmanager_secret" "metrics" {
+  name                    = "${var.name_prefix}/metrics"
+  description             = "JSON: {\"Username\":\"...\",\"Password\":\"...\"} for Basic auth on the API /metrics endpoint."
   recovery_window_in_days = 0
 }
 
@@ -29,6 +41,8 @@ output "secret_arns" {
     jwt_signing_key    = local.jwt_arn
     connection_strings = aws_secretsmanager_secret.connection_strings.arn
     kafka              = aws_secretsmanager_secret.kafka.arn
+    providers          = aws_secretsmanager_secret.providers.arn
+    metrics            = aws_secretsmanager_secret.metrics.arn
     rds_master         = var.rds_master_secret_arn
   }
 }

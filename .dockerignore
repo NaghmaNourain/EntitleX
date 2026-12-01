@@ -1,0 +1,14 @@
+# Keep host build output and local tooling out of image build contexts.
+# Host obj/ folders carry project.assets.json with host NuGet paths, which breaks in-container builds.
+**/bin/
+**/obj/
+**/node_modules/
+**/.terraform/
+.git/
+.github/
+.vs/
+.vscode/
+.idea/
+*.tfstate
+*.tfstate.*
+**/.env.local

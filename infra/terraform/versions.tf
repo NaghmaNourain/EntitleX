@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.0"
+      version = "~> 6.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -12,12 +12,10 @@ terraform {
     }
   }
 
-  # Optional remote state — configure via -backend-config or uncomment for your account.
-  # backend "s3" {
-  #   bucket         = "entitlex-tfstate-REPLACE"
-  #   key            = "entitlex/terraform.tfstate"
-  #   region         = "us-east-1"
-  #   dynamodb_table = "entitlex-tf-locks"
-  #   encrypt        = true
-  # }
+  # Remote state (S3 + DynamoDB lock). Partial config — supply the rest at init:
+  #   terraform init -backend-config=backend.hcl            (see backend.hcl.example)
+  # CI passes -backend-config flags from GitHub Environment variables.
+  # For a throwaway local lab without a bucket: terraform init -backend=false is
+  # enough for validate; or add a git-ignored backend_override.tf with backend "local" {}.
+  backend "s3" {}
 }
